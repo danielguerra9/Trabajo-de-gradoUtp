@@ -1,0 +1,90 @@
+# App Ignite - Arquitectura de microservicios con Docker Compose
+# Uso:  docker compose up --build -d        (interfaz en http://localhost:8080)
+
+x-base-de-datos: &base-de-datos
+  DATABASE_USER: ignite
+  DATABASE_PASSWORD: ignite
+  DATABASE_HOST: db
+  DATABASE_PORT: "5432"
+  JWT_SECRET: ${JWT_SECRET:-ignite-clave-secreta-desarrollo}
+
+services:
+  # ---------- Base de datos relacional (PostgreSQL) ----------
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ignite
+      POSTGRES_PASSWORD: ignite
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      # -h 127.0.0.1 evita dar por listo el servidor temporal que corre durante la inicialización
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ignite"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks: [ignite-net]
+
+  # ---------- Microservicios (Python + FastAPI) ----------
+  usuarios:
+    build: ./services/usuarios
+    restart: unless-stopped
+    environment:
+      <<: *base-de-datos
+      DATABASE_NAME: db_usuarios
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [ignite-net]
+
+  plantillas:
+    build: ./services/plantillas
+    restart: unless-stopped
+    environment:
+      <<: *base-de-datos
+      DATABASE_NAME: db_plantillas
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [ignite-net]
+
+  evaluaciones:
+    build: ./services/evaluaciones
+    restart: unless-stopped
+    environment:
+      <<: *base-de-datos
+      DATABASE_NAME: db_evaluaciones
+      PLANTILLAS_URL: http://plantillas:8000
+      APP_TZ: America/Panama
+    depends_on:
+      db: { condition: service_healthy }
+      plantillas: { condition: service_started }
+    networks: [ignite-net]
+
+  indicadores:
+    build: ./services/indicadores
+    restart: unless-stopped
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-ignite-clave-secreta-desarrollo}
+      EVALUACIONES_URL: http://evaluaciones:8000
+    depends_on:
+      evaluaciones: { condition: service_started }
+    networks: [ignite-net]
+
+  # ---------- API Gateway + interfaz web (HTML/CSS/JS) ----------
+  gateway:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./frontend:/usr/share/nginx/html:ro
+    depends_on: [usuarios, plantillas, evaluaciones, indicadores]
+    networks: [ignite-net]
+
+networks:
+  ignite-net:
+
+volumes:
+  pgdata:
